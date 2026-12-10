@@ -52,4 +52,26 @@ describe('Step 1: transfer baseline', () => {
     expect(finalBob.balance).toBe(20_000);
     expect(await totalUserMoney()).toBe(20_000);
   });
+
+  it('replays identical idempotency key and rejects reused key with different details', async () => {
+    const [alice, bob, charlie] = await makeAccounts(3, 1_000);
+
+    // Spend Alice's entire balance
+    const first = await transfer('idem-key-1', alice.id, bob.id, 1_000);
+    expect(first.replayed).toBe(false);
+
+    // Replay succeeds even though Alice now has 0 balance
+    const replay = await transfer('idem-key-1', alice.id, bob.id, 1_000);
+    expect(replay).toEqual({ replayed: true, transferId: first.transferId });
+    expect((await getAccount(alice.id)).balance).toBe(0);
+    expect((await getAccount(bob.id)).balance).toBe(2_000);
+
+    // Reusing key with different amount or recipient throws KEY_REUSED_WITH_DIFFERENT_DETAILS
+    await expect(transfer('idem-key-1', alice.id, bob.id, 500)).rejects.toMatchObject({
+      code: 'KEY_REUSED_WITH_DIFFERENT_DETAILS',
+    });
+    await expect(transfer('idem-key-1', alice.id, charlie.id, 1_000)).rejects.toMatchObject({
+      code: 'KEY_REUSED_WITH_DIFFERENT_DETAILS',
+    });
+  });
 });

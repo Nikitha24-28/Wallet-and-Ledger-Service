@@ -1,4 +1,4 @@
-import { withTx } from './db.js';
+import { pool, withTx } from './db.js';
 
 export type LedgerErrorCode =
   | 'INVALID_AMOUNT'
@@ -73,7 +73,7 @@ export async function getAccount(id: number): Promise<Account> {
 
 /**
  * Transfer `amount` paise from `fromAccountId` to `toAccountId` inside one transaction.
- * Locks both account rows in ascending `id` order (`FOR UPDATE`) to prevent lost updates and deadlocks.
+ * Order: lock accounts (lowest id first) -> check idempotency -> check balance -> mutate & record.
  */
 export async function transfer(
   idempotencyKey: string,
@@ -88,62 +88,113 @@ export async function transfer(
     throw new LedgerError('SAME_ACCOUNT', 'Cannot transfer to the same account');
   }
 
-  return withTx(async (client) => {
-    // 1. Lock both accounts in deterministic ascending id order to prevent deadlocks
-    const accRes = await client.query(
-      `SELECT id, balance, is_system
-       FROM accounts
-       WHERE id = ANY($1::bigint[])
-       ORDER BY id
-       FOR UPDATE`,
-      [[fromAccountId, toAccountId]],
-    );
+  try {
+    return await withTx(async (client) => {
+      // 1. Lock both accounts in deterministic ascending id order to prevent deadlocks
+      const accRes = await client.query(
+        `SELECT id, balance, is_system
+         FROM accounts
+         WHERE id = ANY($1::bigint[])
+         ORDER BY id
+         FOR UPDATE`,
+        [[fromAccountId, toAccountId]],
+      );
 
-    const byId = new Map<number, { id: number; balance: number; isSystem: boolean }>();
-    for (const row of accRes.rows) {
-      byId.set(Number(row.id), {
-        id: Number(row.id),
-        balance: Number(row.balance),
-        isSystem: Boolean(row.is_system),
-      });
+      const byId = new Map<number, { id: number; balance: number; isSystem: boolean }>();
+      for (const row of accRes.rows) {
+        byId.set(Number(row.id), {
+          id: Number(row.id),
+          balance: Number(row.balance),
+          isSystem: Boolean(row.is_system),
+        });
+      }
+
+      const fromAcc = byId.get(fromAccountId);
+      const toAcc = byId.get(toAccountId);
+      if (!fromAcc || !toAcc) {
+        throw new LedgerError('ACCOUNT_NOT_FOUND', 'Source or destination account not found');
+      }
+
+      // 2. Check idempotency after locking (before balance check so retries still replay)
+      const existingRes = await client.query(
+        `SELECT id, from_account, to_account, amount
+         FROM transfers
+         WHERE idempotency_key = $1`,
+        [idempotencyKey],
+      );
+      if (existingRes.rowCount && existingRes.rowCount > 0) {
+        const existing = existingRes.rows[0];
+        const sameDetails =
+          Number(existing.from_account) === fromAccountId &&
+          Number(existing.to_account) === toAccountId &&
+          Number(existing.amount) === amount;
+        if (!sameDetails) {
+          throw new LedgerError(
+            'KEY_REUSED_WITH_DIFFERENT_DETAILS',
+            'Idempotency key already used with different transfer details',
+          );
+        }
+        return { replayed: true, transferId: String(existing.id) };
+      }
+
+      // 3. Check balance after acquiring row locks and confirming this is not a replay
+      if (!fromAcc.isSystem && fromAcc.balance < amount) {
+        throw new LedgerError('INSUFFICIENT_FUNDS', 'Insufficient funds');
+      }
+
+      // 4. Apply atomic balance updates under the lock
+      await client.query(`UPDATE accounts SET balance = balance - $1 WHERE id = $2`, [
+        amount,
+        fromAccountId,
+      ]);
+      await client.query(`UPDATE accounts SET balance = balance + $1 WHERE id = $2`, [
+        amount,
+        toAccountId,
+      ]);
+
+      const txRes = await client.query(
+        `INSERT INTO transfers (idempotency_key, from_account, to_account, amount)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id`,
+        [idempotencyKey, fromAccountId, toAccountId, amount],
+      );
+      const transferId = String(txRes.rows[0].id);
+
+      // Double-entry ledger: one DEBIT on sender, one CREDIT on receiver
+      await client.query(
+        `INSERT INTO ledger_entries (transfer_id, account_id, direction, amount)
+         VALUES ($1, $2, 'DEBIT', $3), ($1, $4, 'CREDIT', $3)`,
+        [transferId, fromAccountId, amount, toAccountId],
+      );
+
+      return { replayed: false, transferId };
+    });
+  } catch (err) {
+    // Second safety net: UNIQUE constraint on transfers.idempotency_key (SQLSTATE 23505)
+    // fires if two concurrent requests with the same key locked disjoint account pairs.
+    const pgErr = err as { code?: string };
+    if (pgErr?.code === '23505') {
+      const existingRes = await pool.query(
+        `SELECT id, from_account, to_account, amount
+         FROM transfers
+         WHERE idempotency_key = $1`,
+        [idempotencyKey],
+      );
+      if (existingRes.rowCount && existingRes.rowCount > 0) {
+        const existing = existingRes.rows[0];
+        const sameDetails =
+          Number(existing.from_account) === fromAccountId &&
+          Number(existing.to_account) === toAccountId &&
+          Number(existing.amount) === amount;
+        if (!sameDetails) {
+          throw new LedgerError(
+            'KEY_REUSED_WITH_DIFFERENT_DETAILS',
+            'Idempotency key already used with different transfer details',
+          );
+        }
+        return { replayed: true, transferId: String(existing.id) };
+      }
     }
-
-    const fromAcc = byId.get(fromAccountId);
-    const toAcc = byId.get(toAccountId);
-    if (!fromAcc || !toAcc) {
-      throw new LedgerError('ACCOUNT_NOT_FOUND', 'Source or destination account not found');
-    }
-
-    // 2. Check balance after acquiring row locks
-    if (!fromAcc.isSystem && fromAcc.balance < amount) {
-      throw new LedgerError('INSUFFICIENT_FUNDS', 'Insufficient funds');
-    }
-
-    // 3. Apply atomic balance updates under the lock
-    await client.query(`UPDATE accounts SET balance = balance - $1 WHERE id = $2`, [
-      amount,
-      fromAccountId,
-    ]);
-    await client.query(`UPDATE accounts SET balance = balance + $1 WHERE id = $2`, [
-      amount,
-      toAccountId,
-    ]);
-
-    const txRes = await client.query(
-      `INSERT INTO transfers (idempotency_key, from_account, to_account, amount)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id`,
-      [idempotencyKey, fromAccountId, toAccountId, amount],
-    );
-    const transferId = String(txRes.rows[0].id);
-
-    // Double-entry ledger: one DEBIT on sender, one CREDIT on receiver
-    await client.query(
-      `INSERT INTO ledger_entries (transfer_id, account_id, direction, amount)
-       VALUES ($1, $2, 'DEBIT', $3), ($1, $4, 'CREDIT', $3)`,
-      [transferId, fromAccountId, amount, toAccountId],
-    );
-
-    return { replayed: false, transferId };
-  });
+    throw err;
+  }
 }
