@@ -38,7 +38,7 @@ describe('Step 1: transfer baseline', () => {
     expect((await getAccount(bob.id)).balance).toBe(500);
   });
 
-  it('100 concurrent transfers preserve total money (fails on naive implementation)', async () => {
+  it('100 concurrent transfers preserve total money', async () => {
     const [alice, bob] = await makeAccounts(2, 10_000); // Rs 100 each -> total 20,000 paise
 
     // Fire 100 concurrent transfers of 100 paise from Alice to Bob

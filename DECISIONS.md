@@ -5,3 +5,4 @@
 - Wrap every multi-step write operation in a single database transaction via `withTx(fn)` (`BEGIN`/`COMMIT`/`ROLLBACK` + guaranteed `client.release()`).
 - Model deposits as transfers from a single system `Bank` account (`is_system = true`) so every rupee in user wallets has an equal offsetting debit in double-entry `ledger_entries`.
 - Enforce non-negative balances on user accounts in both application logic and PostgreSQL `CHECK (is_system OR balance >= 0)` constraint as a defense-in-depth backstop.
+- Acquire pessimistic row locks via `SELECT ... WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE` so accounts are always locked in ascending `id` order, eliminating lost updates and deadlocks.

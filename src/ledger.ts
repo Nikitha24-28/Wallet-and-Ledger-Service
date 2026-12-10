@@ -72,8 +72,8 @@ export async function getAccount(id: number): Promise<Account> {
 }
 
 /**
- * Step 1 (NAIVE): Transfer without row locks.
- * Intentionally vulnerable to lost updates and race conditions under concurrency.
+ * Transfer `amount` paise from `fromAccountId` to `toAccountId` inside one transaction.
+ * Locks both account rows in ascending `id` order (`FOR UPDATE`) to prevent lost updates and deadlocks.
  */
 export async function transfer(
   idempotencyKey: string,
@@ -89,9 +89,13 @@ export async function transfer(
   }
 
   return withTx(async (client) => {
-    // NAIVE: Plain SELECT without FOR UPDATE — concurrent transactions read stale balances
+    // 1. Lock both accounts in deterministic ascending id order to prevent deadlocks
     const accRes = await client.query(
-      `SELECT id, balance, is_system FROM accounts WHERE id = ANY($1::bigint[])`,
+      `SELECT id, balance, is_system
+       FROM accounts
+       WHERE id = ANY($1::bigint[])
+       ORDER BY id
+       FOR UPDATE`,
       [[fromAccountId, toAccountId]],
     );
 
@@ -110,17 +114,18 @@ export async function transfer(
       throw new LedgerError('ACCOUNT_NOT_FOUND', 'Source or destination account not found');
     }
 
+    // 2. Check balance after acquiring row locks
     if (!fromAcc.isSystem && fromAcc.balance < amount) {
       throw new LedgerError('INSUFFICIENT_FUNDS', 'Insufficient funds');
     }
 
-    // NAIVE: Write back JS-computed balances, causing lost updates under concurrency
-    await client.query(`UPDATE accounts SET balance = $1 WHERE id = $2`, [
-      fromAcc.balance - amount,
+    // 3. Apply atomic balance updates under the lock
+    await client.query(`UPDATE accounts SET balance = balance - $1 WHERE id = $2`, [
+      amount,
       fromAccountId,
     ]);
-    await client.query(`UPDATE accounts SET balance = $1 WHERE id = $2`, [
-      toAcc.balance + amount,
+    await client.query(`UPDATE accounts SET balance = balance + $1 WHERE id = $2`, [
+      amount,
       toAccountId,
     ]);
 
