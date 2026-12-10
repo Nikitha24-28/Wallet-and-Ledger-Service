@@ -167,6 +167,13 @@ export async function transfer(
         [transferId, fromAccountId, amount, toAccountId],
       );
 
+      // Transactional outbox: record event atomically in the same DB transaction
+      await client.query(
+        `INSERT INTO outbox_events (event_type, payload)
+         VALUES ('TRANSFER_COMPLETED', $1::jsonb)`,
+        [JSON.stringify({ transferId, from: fromAccountId, to: toAccountId, amount })],
+      );
+
       return { replayed: false, transferId };
     });
   } catch (err) {

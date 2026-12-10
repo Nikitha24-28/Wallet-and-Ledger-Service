@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { closeDb } from '../src/db.js';
+import { closeDb, pool } from '../src/db.js';
 import { LedgerError, getAccount, transfer } from '../src/ledger.js';
+import { processOutboxBatch } from '../src/outbox.js';
 import { makeAccounts, resetDb, totalUserMoney } from './helpers.js';
 
 beforeEach(async () => {
@@ -73,5 +74,37 @@ describe('Step 1: transfer baseline', () => {
     await expect(transfer('idem-key-1', alice.id, charlie.id, 1_000)).rejects.toMatchObject({
       code: 'KEY_REUSED_WITH_DIFFERENT_DETAILS',
     });
+  });
+
+  it('writes TRANSFER_COMPLETED to outbox and worker marks it published', async () => {
+    const [alice, bob] = await makeAccounts(2, 1_000);
+    const tx = await transfer('outbox-1', alice.id, bob.id, 300);
+
+    const pending = await pool.query(
+      `SELECT id, event_type, payload, published_at FROM outbox_events WHERE payload->>'transferId' = $1`,
+      [tx.transferId],
+    );
+    expect(pending.rowCount).toBe(1);
+    expect(pending.rows[0].event_type).toBe('TRANSFER_COMPLETED');
+    expect(pending.rows[0].published_at).toBeNull();
+    expect(pending.rows[0].payload).toEqual({
+      transferId: tx.transferId,
+      from: alice.id,
+      to: bob.id,
+      amount: 300,
+    });
+
+    const published: unknown[] = [];
+    const count = await processOutboxBatch((ev) => {
+      published.push(ev);
+    });
+    expect(count).toBeGreaterThanOrEqual(1);
+    expect(published.some((e) => (e as { payload: { transferId: string } }).payload.transferId === tx.transferId)).toBe(true);
+
+    const after = await pool.query(
+      `SELECT published_at FROM outbox_events WHERE payload->>'transferId' = $1`,
+      [tx.transferId],
+    );
+    expect(after.rows[0].published_at).not.toBeNull();
   });
 });
