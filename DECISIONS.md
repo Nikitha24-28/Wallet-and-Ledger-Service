@@ -9,3 +9,4 @@
 - Check `idempotency_key` after acquiring row locks and before checking balances so safe retries replay `{ replayed: true, transferId }` even if balance has dropped, backed by `UNIQUE (idempotency_key)` as a second safety net.
 - Insert `TRANSFER_COMPLETED` into `outbox_events` in the same transfer transaction and poll with `FOR UPDATE SKIP LOCKED` every 1s for at-least-once delivery without dual-write gaps.
 - Run `reconcile()` inside a `REPEATABLE READ READ ONLY` transaction so global debit/credit totals, per-account ledger sums, and non-negativity checks observe a consistent snapshot.
+- Expose a thin Express HTTP layer (`src/server.ts`) validating positive integer paise amounts and mapping `LedgerError` codes directly to HTTP statuses (400/404/409/422), returning 200 on idempotent replays and 201 on new transfers.

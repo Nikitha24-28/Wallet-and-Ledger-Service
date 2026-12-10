@@ -1,4 +1,4 @@
-import { pool, withTx } from './db.js';
+import { withTx } from './db.js';
 
 export type LedgerErrorCode =
   | 'INVALID_AMOUNT'
@@ -181,14 +181,16 @@ export async function transfer(
     // fires if two concurrent requests with the same key locked disjoint account pairs.
     const pgErr = err as { code?: string };
     if (pgErr?.code === '23505') {
-      const existingRes = await pool.query(
-        `SELECT id, from_account, to_account, amount
-         FROM transfers
-         WHERE idempotency_key = $1`,
-        [idempotencyKey],
-      );
-      if (existingRes.rowCount && existingRes.rowCount > 0) {
-        const existing = existingRes.rows[0];
+      const existing = await withTx(async (client) => {
+        const res = await client.query(
+          `SELECT id, from_account, to_account, amount
+           FROM transfers
+           WHERE idempotency_key = $1`,
+          [idempotencyKey],
+        );
+        return res.rows[0] ?? null;
+      });
+      if (existing) {
         const sameDetails =
           Number(existing.from_account) === fromAccountId &&
           Number(existing.to_account) === toAccountId &&
