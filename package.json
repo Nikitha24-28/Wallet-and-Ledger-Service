@@ -4,10 +4,10 @@
   "description": "Double-entry wallet and ledger backend with pessimistic locking, idempotency, transactional outbox, and reconciliation",
   "type": "module",
   "scripts": {
-    "dev": "tsx src/server.ts",
-    "outbox": "tsx src/outbox.ts",
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "dev": "node ./node_modules/tsx/dist/cli.mjs src/server.ts",
+    "outbox": "node ./node_modules/tsx/dist/cli.mjs src/outbox.ts",
+    "test": "node ./node_modules/vitest/vitest.mjs run",
+    "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit"
   },
   "dependencies": {
     "express": "^4.21.2",

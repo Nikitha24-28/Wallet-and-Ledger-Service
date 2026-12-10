@@ -1,0 +1,144 @@
+import { withTx } from './db.js';
+
+export type LedgerErrorCode =
+  | 'INVALID_AMOUNT'
+  | 'SAME_ACCOUNT'
+  | 'ACCOUNT_NOT_FOUND'
+  | 'KEY_REUSED_WITH_DIFFERENT_DETAILS'
+  | 'INSUFFICIENT_FUNDS';
+
+export class LedgerError extends Error {
+  readonly code: LedgerErrorCode;
+
+  constructor(code: LedgerErrorCode, message: string) {
+    super(message);
+    this.name = 'LedgerError';
+    this.code = code;
+  }
+}
+
+export interface Account {
+  id: number;
+  ownerName: string;
+  isSystem: boolean;
+  balance: number;
+  createdAt: Date;
+}
+
+export interface TransferResult {
+  replayed: boolean;
+  transferId: string;
+}
+
+function mapAccount(row: Record<string, unknown>): Account {
+  return {
+    id: Number(row.id),
+    ownerName: String(row.owner_name),
+    isSystem: Boolean(row.is_system),
+    balance: Number(row.balance),
+    createdAt: new Date(String(row.created_at)),
+  };
+}
+
+/**
+ * Create a new user wallet account with 0 balance.
+ */
+export async function createAccount(ownerName: string): Promise<Account> {
+  return withTx(async (client) => {
+    const res = await client.query(
+      `INSERT INTO accounts (owner_name) VALUES ($1)
+       RETURNING id, owner_name, is_system, balance, created_at`,
+      [ownerName],
+    );
+    return mapAccount(res.rows[0]);
+  });
+}
+
+/**
+ * Fetch an account by id, or throw ACCOUNT_NOT_FOUND.
+ */
+export async function getAccount(id: number): Promise<Account> {
+  return withTx(async (client) => {
+    const res = await client.query(
+      `SELECT id, owner_name, is_system, balance, created_at
+       FROM accounts WHERE id = $1`,
+      [id],
+    );
+    if (res.rowCount === 0) {
+      throw new LedgerError('ACCOUNT_NOT_FOUND', `Account ${id} not found`);
+    }
+    return mapAccount(res.rows[0]);
+  });
+}
+
+/**
+ * Step 1 (NAIVE): Transfer without row locks.
+ * Intentionally vulnerable to lost updates and race conditions under concurrency.
+ */
+export async function transfer(
+  idempotencyKey: string,
+  fromAccountId: number,
+  toAccountId: number,
+  amount: number,
+): Promise<TransferResult> {
+  if (!Number.isSafeInteger(amount) || amount <= 0) {
+    throw new LedgerError('INVALID_AMOUNT', 'Amount must be a positive integer (paise)');
+  }
+  if (fromAccountId === toAccountId) {
+    throw new LedgerError('SAME_ACCOUNT', 'Cannot transfer to the same account');
+  }
+
+  return withTx(async (client) => {
+    // NAIVE: Plain SELECT without FOR UPDATE — concurrent transactions read stale balances
+    const accRes = await client.query(
+      `SELECT id, balance, is_system FROM accounts WHERE id = ANY($1::bigint[])`,
+      [[fromAccountId, toAccountId]],
+    );
+
+    const byId = new Map<number, { id: number; balance: number; isSystem: boolean }>();
+    for (const row of accRes.rows) {
+      byId.set(Number(row.id), {
+        id: Number(row.id),
+        balance: Number(row.balance),
+        isSystem: Boolean(row.is_system),
+      });
+    }
+
+    const fromAcc = byId.get(fromAccountId);
+    const toAcc = byId.get(toAccountId);
+    if (!fromAcc || !toAcc) {
+      throw new LedgerError('ACCOUNT_NOT_FOUND', 'Source or destination account not found');
+    }
+
+    if (!fromAcc.isSystem && fromAcc.balance < amount) {
+      throw new LedgerError('INSUFFICIENT_FUNDS', 'Insufficient funds');
+    }
+
+    // NAIVE: Write back JS-computed balances, causing lost updates under concurrency
+    await client.query(`UPDATE accounts SET balance = $1 WHERE id = $2`, [
+      fromAcc.balance - amount,
+      fromAccountId,
+    ]);
+    await client.query(`UPDATE accounts SET balance = $1 WHERE id = $2`, [
+      toAcc.balance + amount,
+      toAccountId,
+    ]);
+
+    const txRes = await client.query(
+      `INSERT INTO transfers (idempotency_key, from_account, to_account, amount)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id`,
+      [idempotencyKey, fromAccountId, toAccountId, amount],
+    );
+    const transferId = String(txRes.rows[0].id);
+
+    // Double-entry ledger: one DEBIT on sender, one CREDIT on receiver
+    await client.query(
+      `INSERT INTO ledger_entries (transfer_id, account_id, direction, amount)
+       VALUES ($1, $2, 'DEBIT', $3), ($1, $4, 'CREDIT', $3)`,
+      [transferId, fromAccountId, amount, toAccountId],
+    );
+
+    return { replayed: false, transferId };
+  });
+}
