@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { closeDb, pool } from '../src/db.js';
 import { LedgerError, getAccount, transfer } from '../src/ledger.js';
 import { processOutboxBatch } from '../src/outbox.js';
+import { reconcile } from '../src/reconcile.js';
 import { makeAccounts, resetDb, totalUserMoney } from './helpers.js';
 
 beforeEach(async () => {
@@ -25,6 +26,7 @@ describe('Step 1: transfer baseline', () => {
     expect(updatedAlice.balance).toBe(7_500);
     expect(updatedBob.balance).toBe(12_500);
     expect(await totalUserMoney()).toBe(20_000);
+    expect(await reconcile()).toEqual([]);
   });
 
   it('rejects insufficient funds', async () => {
@@ -37,6 +39,7 @@ describe('Step 1: transfer baseline', () => {
 
     expect((await getAccount(alice.id)).balance).toBe(500);
     expect((await getAccount(bob.id)).balance).toBe(500);
+    expect(await reconcile()).toEqual([]);
   });
 
   it('100 concurrent transfers preserve total money', async () => {
@@ -52,6 +55,7 @@ describe('Step 1: transfer baseline', () => {
     expect(finalAlice.balance).toBe(0);
     expect(finalBob.balance).toBe(20_000);
     expect(await totalUserMoney()).toBe(20_000);
+    expect(await reconcile()).toEqual([]);
   });
 
   it('replays identical idempotency key and rejects reused key with different details', async () => {
@@ -74,6 +78,7 @@ describe('Step 1: transfer baseline', () => {
     await expect(transfer('idem-key-1', alice.id, charlie.id, 1_000)).rejects.toMatchObject({
       code: 'KEY_REUSED_WITH_DIFFERENT_DETAILS',
     });
+    expect(await reconcile()).toEqual([]);
   });
 
   it('writes TRANSFER_COMPLETED to outbox and worker marks it published', async () => {
@@ -106,5 +111,27 @@ describe('Step 1: transfer baseline', () => {
       [tx.transferId],
     );
     expect(after.rows[0].published_at).not.toBeNull();
+    expect(await reconcile()).toEqual([]);
+  });
+
+  it('reconcile detects ledger imbalance and cached balance mismatch', async () => {
+    const [alice, bob] = await makeAccounts(2, 1_000);
+    const tx = await transfer('rec-1', alice.id, bob.id, 200);
+
+    // Corrupt cached balance directly to simulate drift
+    await pool.query(`UPDATE accounts SET balance = balance + 50 WHERE id = $1`, [bob.id]);
+    // Corrupt one ledger row to break DEBIT == CREDIT
+    await pool.query(
+      `UPDATE ledger_entries SET amount = amount + 50 WHERE transfer_id = $1 AND direction = 'CREDIT'`,
+      [tx.transferId],
+    );
+
+    const problems = await reconcile();
+    expect(problems.length).toBeGreaterThanOrEqual(1);
+    expect(problems.some((p) => p.includes('Global ledger imbalance'))).toBe(true);
+
+    // Clean up corruption and confirm healthy state
+    await resetDb();
+    expect(await reconcile()).toEqual([]);
   });
 });

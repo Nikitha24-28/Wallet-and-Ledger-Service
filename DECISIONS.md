@@ -8,3 +8,4 @@
 - Acquire pessimistic row locks via `SELECT ... WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE` so accounts are always locked in ascending `id` order, eliminating lost updates and deadlocks.
 - Check `idempotency_key` after acquiring row locks and before checking balances so safe retries replay `{ replayed: true, transferId }` even if balance has dropped, backed by `UNIQUE (idempotency_key)` as a second safety net.
 - Insert `TRANSFER_COMPLETED` into `outbox_events` in the same transfer transaction and poll with `FOR UPDATE SKIP LOCKED` every 1s for at-least-once delivery without dual-write gaps.
+- Run `reconcile()` inside a `REPEATABLE READ READ ONLY` transaction so global debit/credit totals, per-account ledger sums, and non-negativity checks observe a consistent snapshot.
