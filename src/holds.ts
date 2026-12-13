@@ -68,12 +68,12 @@ export async function authorize(
 
   try {
     return await withTx(async (client) => {
-      // 1. Lock sender account only
+      // 1. Lock sender account only (FOR NO KEY UPDATE avoids blocking FK FOR KEY SHARE on to_account)
       const senderRes = await client.query(
         `SELECT id, balance, held, is_system
          FROM accounts
          WHERE id = $1
-         FOR UPDATE`,
+         FOR NO KEY UPDATE`,
         [fromAccountId],
       );
       if (senderRes.rowCount === 0) {
@@ -207,9 +207,9 @@ export async function captureHold(holdId: string): Promise<CaptureResult> {
     const toAccountId = Number(row.to_account);
     const amount = Number(row.amount);
 
-    // 2. Lock both accounts in ascending id order
+    // 2. Lock both accounts in ascending id order (FOR NO KEY UPDATE preserves FK compatibility)
     await client.query(
-      `SELECT id FROM accounts WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE`,
+      `SELECT id FROM accounts WHERE id = ANY($1::bigint[]) ORDER BY id FOR NO KEY UPDATE`,
       [[fromAccountId, toAccountId]],
     );
 
@@ -268,7 +268,7 @@ export async function releaseHold(
   newStatus: 'VOIDED' | 'EXPIRED',
 ): Promise<void> {
   // Lock sender account after the hold row (follows lock order 1 -> 2)
-  await client.query(`SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, [hold.fromAccount]);
+  await client.query(`SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, [hold.fromAccount]);
 
   await client.query(`UPDATE accounts SET held = held - $1 WHERE id = $2`, [
     hold.amount,

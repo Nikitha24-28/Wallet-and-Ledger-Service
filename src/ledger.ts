@@ -148,13 +148,14 @@ export async function transfer(
 
   try {
     return await withTx(async (client) => {
-      // 1. Lock both accounts in deterministic ascending id order to prevent deadlocks
+      // 1. Lock both accounts in deterministic ascending id order to prevent deadlocks.
+      // FOR NO KEY UPDATE serializes balance/held updates without blocking FK FOR KEY SHARE checks.
       const accRes = await client.query(
         `SELECT id, balance, held, is_system
          FROM accounts
          WHERE id = ANY($1::bigint[])
          ORDER BY id
-         FOR UPDATE`,
+         FOR NO KEY UPDATE`,
         [[fromAccountId, toAccountId]],
       );
 

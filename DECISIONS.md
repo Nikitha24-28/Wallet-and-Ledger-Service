@@ -17,3 +17,4 @@
 - Expire one due hold per transaction (`ORDER BY expires_at LIMIT 1 FOR UPDATE SKIP LOCKED`) in `src/expiry.ts` so holding multiple locks simultaneously never deadlocks or blocks concurrent transfers/captures.
 - Extend `reconcile()` with hold invariants: `accounts.held == SUM(AUTHORIZED holds)`, every `CAPTURED` hold links to `transfer_id`, and no `AUTHORIZED` hold is stale past 1 minute.
 - Expose `POST /holds`, `POST /holds/:id/capture`, `POST /holds/:id/void`, and include `held` + `available` on `GET /accounts/:id`, mapping `HOLD_EXPIRED` and `HOLD_NOT_*` to HTTP `409`.
+- Lock `accounts` rows with `FOR NO KEY UPDATE` (instead of `FOR UPDATE`) so balance/held mutations stay strictly serialized while remaining compatible with PostgreSQL's FK `FOR KEY SHARE` check on `INSERT INTO holds (to_account)`.

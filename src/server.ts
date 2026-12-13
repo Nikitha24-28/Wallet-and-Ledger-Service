@@ -27,8 +27,9 @@ const ERROR_STATUS: Record<string, number> = {
 };
 
 function getErrorStatus(code: LedgerErrorCode): number {
+  if (code in ERROR_STATUS) return ERROR_STATUS[code];
   if (code.startsWith('HOLD_NOT_')) return 409;
-  return ERROR_STATUS[code] ?? 500;
+  return 500;
 }
 
 function parsePositiveInt(value: unknown): number | null {
