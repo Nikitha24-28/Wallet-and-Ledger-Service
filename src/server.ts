@@ -14,13 +14,21 @@ import {
 import { getOutboxStatus } from './outbox.js';
 import { reconcile } from './reconcile.js';
 
-const ERROR_STATUS: Record<LedgerErrorCode, number> = {
+const ERROR_STATUS: Record<string, number> = {
   INVALID_AMOUNT: 400,
+  INVALID_TTL: 400,
   SAME_ACCOUNT: 400,
   ACCOUNT_NOT_FOUND: 404,
+  HOLD_NOT_FOUND: 404,
   KEY_REUSED_WITH_DIFFERENT_DETAILS: 409,
+  HOLD_EXPIRED: 409,
   INSUFFICIENT_FUNDS: 422,
 };
+
+function getErrorStatus(code: LedgerErrorCode): number {
+  if (code.startsWith('HOLD_NOT_')) return 409;
+  return ERROR_STATUS[code] ?? 500;
+}
 
 function parsePositiveInt(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
@@ -150,7 +158,7 @@ export function createApp() {
   // Centralized error handler mapping domain errors to HTTP status codes
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof LedgerError) {
-      res.status(ERROR_STATUS[err.code]).json({ error: err.code, message: err.message });
+      res.status(getErrorStatus(err.code)).json({ error: err.code, message: err.message });
       return;
     }
     console.error('[server] unhandled error:', err);

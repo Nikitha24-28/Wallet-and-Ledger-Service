@@ -12,3 +12,5 @@
 - Expose a thin Express HTTP layer (`src/server.ts`) validating positive integer paise amounts and mapping `LedgerError` codes directly to HTTP statuses (400/404/409/422), returning 200 on idempotent replays and 201 on new transfers.
 - Store `held` as a `BIGINT` column on `accounts` with DB `CHECK (held >= 0)` and `CHECK (is_system OR balance - held >= 0)` constraints so `available = balance - held` is enforced at both app and DB levels.
 - Update `transfer()` to lock `held` alongside `balance` and check `balance - held >= amount` so held funds can never be double-spent by instant transfers.
+- Enforce strict lock ordering in `src/holds.ts`: always lock the `holds` row first (`FOR UPDATE`), then `accounts` in ascending `id` order; only `captureHold` writes `ledger_entries`, while `authorize`, `voidHold`, and expiry only adjust `accounts.held`.
+- Compute hold expiry exclusively against PostgreSQL `now()` (both `expires_at = now() + make_interval(secs => $ttl)` and `expires_at <= now()`) to avoid clock skew between app servers and DB.

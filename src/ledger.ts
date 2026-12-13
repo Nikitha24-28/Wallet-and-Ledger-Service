@@ -2,9 +2,13 @@ import { withTx } from './db.js';
 
 export type LedgerErrorCode =
   | 'INVALID_AMOUNT'
+  | 'INVALID_TTL'
   | 'SAME_ACCOUNT'
   | 'ACCOUNT_NOT_FOUND'
+  | 'HOLD_NOT_FOUND'
   | 'KEY_REUSED_WITH_DIFFERENT_DETAILS'
+  | 'HOLD_EXPIRED'
+  | `HOLD_NOT_${string}`
   | 'INSUFFICIENT_FUNDS';
 
 export class LedgerError extends Error {
