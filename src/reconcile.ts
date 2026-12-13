@@ -64,6 +64,47 @@ export async function reconcile(): Promise<string[]> {
       );
     }
 
+    // (d) Per-account held invariant: accounts.held must equal SUM(amount) of AUTHORIZED holds
+    const heldMismatchRes = await client.query(
+      `SELECT
+         a.id,
+         a.owner_name,
+         a.held,
+         COALESCE(SUM(h.amount), 0) AS authorized_held
+       FROM accounts a
+       LEFT JOIN holds h
+         ON h.from_account = a.id AND h.status = 'AUTHORIZED'
+       GROUP BY a.id, a.owner_name, a.held
+       HAVING a.held <> COALESCE(SUM(h.amount), 0)
+       ORDER BY a.id`,
+    );
+    for (const row of heldMismatchRes.rows) {
+      problems.push(
+        `Account ${Number(row.id)} (${String(row.owner_name)}) held mismatch: cached=${Number(row.held)}, authorized=${Number(row.authorized_held)}`,
+      );
+    }
+
+    // (e) Every CAPTURED hold must link to its settled transfer_id
+    const unlinkedCapturedRes = await client.query(
+      `SELECT id FROM holds WHERE status = 'CAPTURED' AND transfer_id IS NULL ORDER BY id`,
+    );
+    for (const row of unlinkedCapturedRes.rows) {
+      problems.push(`Captured hold ${String(row.id)} is missing transfer_id`);
+    }
+
+    // (f) No AUTHORIZED hold should linger expired for more than 1 minute
+    const staleHoldsRes = await client.query(
+      `SELECT id, expires_at
+       FROM holds
+       WHERE status = 'AUTHORIZED' AND expires_at < now() - interval '1 minute'
+       ORDER BY expires_at`,
+    );
+    for (const row of staleHoldsRes.rows) {
+      problems.push(
+        `Stale AUTHORIZED hold ${String(row.id)} expired at ${String(row.expires_at)}`,
+      );
+    }
+
     return problems;
   });
 }
