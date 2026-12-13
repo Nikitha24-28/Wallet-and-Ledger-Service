@@ -14,3 +14,4 @@
 - Update `transfer()` to lock `held` alongside `balance` and check `balance - held >= amount` so held funds can never be double-spent by instant transfers.
 - Enforce strict lock ordering in `src/holds.ts`: always lock the `holds` row first (`FOR UPDATE`), then `accounts` in ascending `id` order; only `captureHold` writes `ledger_entries`, while `authorize`, `voidHold`, and expiry only adjust `accounts.held`.
 - Compute hold expiry exclusively against PostgreSQL `now()` (both `expires_at = now() + make_interval(secs => $ttl)` and `expires_at <= now()`) to avoid clock skew between app servers and DB.
+- Expire one due hold per transaction (`ORDER BY expires_at LIMIT 1 FOR UPDATE SKIP LOCKED`) in `src/expiry.ts` so holding multiple locks simultaneously never deadlocks or blocks concurrent transfers/captures.
