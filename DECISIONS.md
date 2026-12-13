@@ -10,3 +10,4 @@
 - Insert `TRANSFER_COMPLETED` into `outbox_events` in the same transfer transaction and poll with `FOR UPDATE SKIP LOCKED` every 1s for at-least-once delivery without dual-write gaps.
 - Run `reconcile()` inside a `REPEATABLE READ READ ONLY` transaction so global debit/credit totals, per-account ledger sums, and non-negativity checks observe a consistent snapshot.
 - Expose a thin Express HTTP layer (`src/server.ts`) validating positive integer paise amounts and mapping `LedgerError` codes directly to HTTP statuses (400/404/409/422), returning 200 on idempotent replays and 201 on new transfers.
+- Store `held` as a `BIGINT` column on `accounts` with DB `CHECK (held >= 0)` and `CHECK (is_system OR balance - held >= 0)` constraints so `available = balance - held` is enforced at both app and DB levels.

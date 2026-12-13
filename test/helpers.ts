@@ -6,7 +6,7 @@ import { createAccount, transfer, type Account } from '../src/ledger.js';
  */
 export async function resetDb(): Promise<void> {
   await pool.query(
-    'TRUNCATE TABLE outbox_events, ledger_entries, transfers, accounts RESTART IDENTITY CASCADE',
+    'TRUNCATE TABLE outbox_events, ledger_entries, holds, transfers, accounts RESTART IDENTITY CASCADE',
   );
   await pool.query(
     `INSERT INTO accounts (owner_name, is_system, balance) VALUES ('Bank', TRUE, 0)`,
