@@ -16,3 +16,4 @@
 - Compute hold expiry exclusively against PostgreSQL `now()` (both `expires_at = now() + make_interval(secs => $ttl)` and `expires_at <= now()`) to avoid clock skew between app servers and DB.
 - Expire one due hold per transaction (`ORDER BY expires_at LIMIT 1 FOR UPDATE SKIP LOCKED`) in `src/expiry.ts` so holding multiple locks simultaneously never deadlocks or blocks concurrent transfers/captures.
 - Extend `reconcile()` with hold invariants: `accounts.held == SUM(AUTHORIZED holds)`, every `CAPTURED` hold links to `transfer_id`, and no `AUTHORIZED` hold is stale past 1 minute.
+- Expose `POST /holds`, `POST /holds/:id/capture`, `POST /holds/:id/void`, and include `held` + `available` on `GET /accounts/:id`, mapping `HOLD_EXPIRED` and `HOLD_NOT_*` to HTTP `409`.

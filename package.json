@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node ./node_modules/tsx/dist/cli.mjs src/server.ts",
     "outbox": "node ./node_modules/tsx/dist/cli.mjs src/outbox.ts",
+    "expiry": "node ./node_modules/tsx/dist/cli.mjs src/expiry.ts",
     "test": "node ./node_modules/vitest/vitest.mjs run",
     "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit"
   },

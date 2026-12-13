@@ -2,6 +2,7 @@ import express, { NextFunction, Request, Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { closeDb } from './db.js';
+import { authorize, captureHold, voidHold } from './holds.js';
 import {
   LedgerError,
   LedgerErrorCode,
@@ -137,6 +138,67 @@ export function createApp() {
     try {
       const limit = parseLimit(req.query.limit);
       res.json(await getOutboxStatus(limit));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/holds', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const idempotencyKey = req.header('Idempotency-Key');
+      if (!idempotencyKey || idempotencyKey.trim().length === 0) {
+        res
+          .status(400)
+          .json({ error: 'MISSING_IDEMPOTENCY_KEY', message: 'Idempotency-Key header is required' });
+        return;
+      }
+
+      const amount = parsePositiveInt(req.body?.amount);
+      if (amount === null) {
+        res
+          .status(400)
+          .json({ error: 'INVALID_AMOUNT', message: 'amount must be a positive integer (paise)' });
+        return;
+      }
+
+      const from = parsePositiveInt(req.body?.from);
+      const to = parsePositiveInt(req.body?.to);
+      if (from === null || to === null) {
+        res
+          .status(400)
+          .json({ error: 'INVALID_ACCOUNT_ID', message: 'from and to must be positive integers' });
+        return;
+      }
+
+      const rawTtl = req.body?.ttlSeconds;
+      const ttlSeconds = rawTtl === undefined ? 600 : parsePositiveInt(rawTtl);
+      if (ttlSeconds === null) {
+        res
+          .status(400)
+          .json({ error: 'INVALID_TTL', message: 'ttlSeconds must be a positive integer' });
+        return;
+      }
+
+      const result = await authorize(idempotencyKey.trim(), from, to, amount, ttlSeconds);
+      res.status(result.replayed ? 200 : 201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/holds/:id/capture', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const result = await captureHold(String(req.params.id));
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/holds/:id/void', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const result = await voidHold(String(req.params.id));
+      res.json(result);
     } catch (err) {
       next(err);
     }
