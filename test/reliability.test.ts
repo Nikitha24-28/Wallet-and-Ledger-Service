@@ -205,20 +205,28 @@ describe('Reliability & Concurrency Suite', () => {
     );
     expect(beforeRes.rows[0].published_at).toBeNull();
 
-    // Restart worker and verify the pending event is published and marked
+    // Restart worker and verify the pending event is published and committed
     worker = spawnTsx('src/outbox.ts');
     try {
       await waitForOutput(worker, tx.transferId);
+      // Wait for the worker transaction to commit published_at before killing it
+      const deadline = Date.now() + 5_000;
+      let publishedAt: unknown = null;
+      while (Date.now() < deadline) {
+        const check = await pool.query(
+          `SELECT published_at FROM outbox_events WHERE payload->>'transferId' = $1`,
+          [tx.transferId],
+        );
+        publishedAt = check.rows[0]?.published_at ?? null;
+        if (publishedAt) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(publishedAt).not.toBeNull();
     } finally {
       worker.kill('SIGKILL');
       await new Promise((r) => worker.once('exit', r));
     }
 
-    const afterRes = await pool.query(
-      `SELECT published_at FROM outbox_events WHERE payload->>'transferId' = $1`,
-      [tx.transferId],
-    );
-    expect(afterRes.rows[0].published_at).not.toBeNull();
     expect(await reconcile()).toEqual([]);
   });
 });
