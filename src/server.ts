@@ -2,7 +2,16 @@ import express, { NextFunction, Request, Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { closeDb } from './db.js';
-import { LedgerError, LedgerErrorCode, createAccount, getAccount, transfer } from './ledger.js';
+import {
+  LedgerError,
+  LedgerErrorCode,
+  createAccount,
+  getAccount,
+  listAccounts,
+  listTransfers,
+  transfer,
+} from './ledger.js';
+import { getOutboxStatus } from './outbox.js';
 import { reconcile } from './reconcile.js';
 
 const ERROR_STATUS: Record<LedgerErrorCode, number> = {
@@ -20,12 +29,30 @@ function parsePositiveInt(value: unknown): number | null {
   return value;
 }
 
+function parseLimit(raw: unknown, fallback = 20, max = 100): number {
+  if (raw === undefined) return fallback;
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n <= 0) return fallback;
+  return Math.min(n, max);
+}
+
+const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+
 /**
  * Create and configure the Express HTTP application.
  */
 export function createApp() {
   const app = express();
   app.use(express.json());
+  app.use(express.static(PUBLIC_DIR));
+
+  app.get('/accounts', async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await listAccounts());
+    } catch (err) {
+      next(err);
+    }
+  });
 
   app.post('/accounts', async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -84,6 +111,24 @@ export function createApp() {
 
       const result = await transfer(idempotencyKey.trim(), from, to, amount);
       res.status(result.replayed ? 200 : 201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/transfers', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const limit = parseLimit(req.query.limit);
+      res.json(await listTransfers(limit));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/outbox', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const limit = parseLimit(req.query.limit);
+      res.json(await getOutboxStatus(limit));
     } catch (err) {
       next(err);
     }

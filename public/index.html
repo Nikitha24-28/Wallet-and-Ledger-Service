@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>wallet-ledger dashboard</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 960px; margin: 24px auto; padding: 0 16px; color: #111; }
+    header, .cards { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
+    header { justify-content: space-between; }
+    .card { border: 1px solid #ddd; border-radius: 8px; padding: 12px 16px; flex: 1; min-width: 240px; }
+    .ok { background: #e8f8ee; border-color: #2e8540; color: #1b5e20; }
+    .err { background: #fdecea; border-color: #c62828; color: #b71c1c; }
+    table { width: 100%; border-collapse: collapse; margin: 8px 0 24px; font-size: 14px; }
+    th, td { border: 1px solid #e2e2e2; padding: 6px 10px; text-align: left; }
+    th { background: #f6f6f6; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+    small, .muted { color: #666; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1 style="margin:0">wallet-ledger <small>(read-only)</small></h1>
+    <span id="updated" class="muted">Loading...</span>
+  </header>
+
+  <div class="cards">
+    <div id="reconcileCard" class="card">
+      <strong>Reconcile:</strong> <span id="reconcileStatus">...</span>
+      <ul id="problemsList" style="margin:6px 0 0; padding-left:18px"></ul>
+    </div>
+    <div class="card">
+      <strong>Outbox:</strong>
+      <div style="margin-top:4px">
+        Pending: <strong id="outboxPending">0</strong> &nbsp;|&nbsp;
+        Published: <strong id="outboxPublished">0</strong>
+      </div>
+    </div>
+  </div>
+
+  <h2>Accounts</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Owner</th><th class="num">Balance (₹)</th></tr></thead>
+    <tbody id="accountsBody"></tbody>
+  </table>
+
+  <h2>Last 20 Transfers</h2>
+  <table>
+    <thead><tr><th>From</th><th>To</th><th class="num">Amount (₹)</th><th>Status</th><th>Idempotency Key</th><th>Created</th></tr></thead>
+    <tbody id="transfersBody"></tbody>
+  </table>
+
+  <script>
+    const rs = (paise) => (Number(paise) / 100).toFixed(2);
+    const cell = (text, cls) => {
+      const td = document.createElement('td');
+      td.textContent = text;
+      if (cls) td.className = cls;
+      return td;
+    };
+
+    async function refresh() {
+      try {
+        const [accRes, txRes, outRes, recRes] = await Promise.all([
+          fetch('/accounts'),
+          fetch('/transfers?limit=20'),
+          fetch('/outbox?limit=20'),
+          fetch('/reconcile'),
+        ]);
+        const [accounts, transfers, outbox, rec] = await Promise.all([
+          accRes.json(), txRes.json(), outRes.json(), recRes.json(),
+        ]);
+
+        const recCard = document.getElementById('reconcileCard');
+        const recStatus = document.getElementById('reconcileStatus');
+        const probList = document.getElementById('problemsList');
+        probList.replaceChildren();
+        if (rec.ok) {
+          recCard.className = 'card ok';
+          recStatus.textContent = 'OK';
+        } else {
+          recCard.className = 'card err';
+          recStatus.textContent = 'PROBLEMS DETECTED';
+          for (const p of (rec.problems || [])) {
+            const li = document.createElement('li');
+            li.textContent = p;
+            probList.appendChild(li);
+          }
+        }
+
+        document.getElementById('outboxPending').textContent = String(outbox.pendingCount ?? 0);
+        document.getElementById('outboxPublished').textContent = String(outbox.publishedCount ?? 0);
+
+        const accBody = document.getElementById('accountsBody');
+        accBody.replaceChildren(...accounts.map((a) => {
+          const tr = document.createElement('tr');
+          tr.append(
+            cell(String(a.id)),
+            cell(a.isSystem ? `${a.ownerName} (system)` : a.ownerName),
+            cell(rs(a.balance), 'num'),
+          );
+          return tr;
+        }));
+
+        const txBody = document.getElementById('transfersBody');
+        txBody.replaceChildren(...transfers.map((t) => {
+          const tr = document.createElement('tr');
+          tr.append(
+            cell(String(t.from)),
+            cell(String(t.to)),
+            cell(rs(t.amount), 'num'),
+            cell(t.status),
+            cell(t.idempotencyKey),
+            cell(new Date(t.createdAt).toLocaleTimeString()),
+          );
+          return tr;
+        }));
+
+        document.getElementById('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
+      } catch (err) {
+        document.getElementById('updated').textContent = 'Poll error: ' + err.message;
+      }
+    }
+
+    refresh();
+    setInterval(refresh, 2000);
+  </script>
+</body>
+</html>

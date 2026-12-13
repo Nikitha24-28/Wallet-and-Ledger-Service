@@ -71,6 +71,54 @@ export async function getAccount(id: number): Promise<Account> {
   });
 }
 
+export interface TransferRecord {
+  id: string;
+  idempotencyKey: string;
+  from: number;
+  to: number;
+  amount: number;
+  status: string;
+  createdAt: Date;
+}
+
+/**
+ * List all accounts ordered by id (read-only).
+ */
+export async function listAccounts(): Promise<Account[]> {
+  return withTx(async (client) => {
+    const res = await client.query(
+      `SELECT id, owner_name, is_system, balance, created_at
+       FROM accounts
+       ORDER BY id`,
+    );
+    return res.rows.map(mapAccount);
+  });
+}
+
+/**
+ * List the most recent transfers up to `limit` (read-only).
+ */
+export async function listTransfers(limit = 20): Promise<TransferRecord[]> {
+  return withTx(async (client) => {
+    const res = await client.query(
+      `SELECT id, idempotency_key, from_account, to_account, amount, status, created_at
+       FROM transfers
+       ORDER BY created_at DESC, id DESC
+       LIMIT $1`,
+      [limit],
+    );
+    return res.rows.map((row) => ({
+      id: String(row.id),
+      idempotencyKey: String(row.idempotency_key),
+      from: Number(row.from_account),
+      to: Number(row.to_account),
+      amount: Number(row.amount),
+      status: String(row.status),
+      createdAt: new Date(String(row.created_at)),
+    }));
+  });
+}
+
 /**
  * Transfer `amount` paise from `fromAccountId` to `toAccountId` inside one transaction.
  * Order: lock accounts (lowest id first) -> check idempotency -> check balance -> mutate & record.

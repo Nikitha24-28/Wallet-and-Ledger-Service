@@ -88,6 +88,44 @@ export function startOutboxWorker(intervalMs = 1000): () => void {
   };
 }
 
+export interface OutboxSummary {
+  pendingCount: number;
+  publishedCount: number;
+  events: Array<OutboxEvent & { publishedAt: Date | null }>;
+}
+
+/**
+ * Return pending vs published outbox counts and recent events (read-only).
+ */
+export async function getOutboxStatus(limit = 20): Promise<OutboxSummary> {
+  return withTx(async (client) => {
+    const countsRes = await client.query(
+      `SELECT
+         COUNT(*) FILTER (WHERE published_at IS NULL) AS pending_count,
+         COUNT(*) FILTER (WHERE published_at IS NOT NULL) AS published_count
+       FROM outbox_events`,
+    );
+    const eventsRes = await client.query(
+      `SELECT id, event_type, payload, published_at, created_at
+       FROM outbox_events
+       ORDER BY id DESC
+       LIMIT $1`,
+      [limit],
+    );
+    return {
+      pendingCount: Number(countsRes.rows[0].pending_count),
+      publishedCount: Number(countsRes.rows[0].published_count),
+      events: eventsRes.rows.map((row) => ({
+        id: Number(row.id),
+        eventType: String(row.event_type),
+        payload: row.payload as Record<string, unknown>,
+        publishedAt: row.published_at ? new Date(String(row.published_at)) : null,
+        createdAt: new Date(String(row.created_at)),
+      })),
+    };
+  });
+}
+
 const isEntrypoint =
   process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
