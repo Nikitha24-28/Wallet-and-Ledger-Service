@@ -26,6 +26,7 @@ export async function makeAccounts(n: number, paise: number): Promise<Account[]>
     if (paise > 0) {
       await transfer(`seed-${acc.id}-${Date.now()}-${i}`, bankId, acc.id, paise);
       acc.balance = paise;
+      acc.available = paise;
     }
     accounts.push(acc);
   }

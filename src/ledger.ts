@@ -22,6 +22,8 @@ export interface Account {
   ownerName: string;
   isSystem: boolean;
   balance: number;
+  held: number;
+  available: number;
   createdAt: Date;
 }
 
@@ -31,11 +33,15 @@ export interface TransferResult {
 }
 
 function mapAccount(row: Record<string, unknown>): Account {
+  const balance = Number(row.balance);
+  const held = Number(row.held ?? 0);
   return {
     id: Number(row.id),
     ownerName: String(row.owner_name),
     isSystem: Boolean(row.is_system),
-    balance: Number(row.balance),
+    balance,
+    held,
+    available: balance - held,
     createdAt: new Date(String(row.created_at)),
   };
 }
@@ -47,7 +53,7 @@ export async function createAccount(ownerName: string): Promise<Account> {
   return withTx(async (client) => {
     const res = await client.query(
       `INSERT INTO accounts (owner_name) VALUES ($1)
-       RETURNING id, owner_name, is_system, balance, created_at`,
+       RETURNING id, owner_name, is_system, balance, held, created_at`,
       [ownerName],
     );
     return mapAccount(res.rows[0]);
@@ -60,7 +66,7 @@ export async function createAccount(ownerName: string): Promise<Account> {
 export async function getAccount(id: number): Promise<Account> {
   return withTx(async (client) => {
     const res = await client.query(
-      `SELECT id, owner_name, is_system, balance, created_at
+      `SELECT id, owner_name, is_system, balance, held, created_at
        FROM accounts WHERE id = $1`,
       [id],
     );
@@ -87,7 +93,7 @@ export interface TransferRecord {
 export async function listAccounts(): Promise<Account[]> {
   return withTx(async (client) => {
     const res = await client.query(
-      `SELECT id, owner_name, is_system, balance, created_at
+      `SELECT id, owner_name, is_system, balance, held, created_at
        FROM accounts
        ORDER BY id`,
     );
@@ -140,7 +146,7 @@ export async function transfer(
     return await withTx(async (client) => {
       // 1. Lock both accounts in deterministic ascending id order to prevent deadlocks
       const accRes = await client.query(
-        `SELECT id, balance, is_system
+        `SELECT id, balance, held, is_system
          FROM accounts
          WHERE id = ANY($1::bigint[])
          ORDER BY id
@@ -148,11 +154,12 @@ export async function transfer(
         [[fromAccountId, toAccountId]],
       );
 
-      const byId = new Map<number, { id: number; balance: number; isSystem: boolean }>();
+      const byId = new Map<number, { id: number; balance: number; held: number; isSystem: boolean }>();
       for (const row of accRes.rows) {
         byId.set(Number(row.id), {
           id: Number(row.id),
           balance: Number(row.balance),
+          held: Number(row.held),
           isSystem: Boolean(row.is_system),
         });
       }
@@ -185,8 +192,8 @@ export async function transfer(
         return { replayed: true, transferId: String(existing.id) };
       }
 
-      // 3. Check balance after acquiring row locks and confirming this is not a replay
-      if (!fromAcc.isSystem && fromAcc.balance < amount) {
+      // 3. Check available funds (balance - held) after acquiring row locks
+      if (!fromAcc.isSystem && fromAcc.balance - fromAcc.held < amount) {
         throw new LedgerError('INSUFFICIENT_FUNDS', 'Insufficient funds');
       }
 
